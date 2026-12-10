@@ -87,9 +87,52 @@ func TestModelOverride_AbsentOrSameLeavesChannelMapping(t *testing.T) {
 }
 
 func TestModelOverride_BillingModesMustMatch(t *testing.T) {
-	a := &ChannelModelPricing{BillingMode: "token", InputPrice: overridePrice(2), OutputPrice: overridePrice(2)}
-	b := &ChannelModelPricing{BillingMode: "per_request", InputPrice: overridePrice(1), OutputPrice: overridePrice(1)}
+	a := &tokenPrices{mode: "token", input: 2, output: 2}
+	b := &tokenPrices{mode: "per_request", input: 1, output: 1}
 	require.False(t, modelOverridePricedNoHigher(a, b))
-	b.BillingMode = "token"
+	b.mode = "token"
 	require.True(t, modelOverridePricedNoHigher(a, b))
+}
+
+// Production's channel lists astra and sol without prices (billed at the
+// global price list's) and prices only luna itself.
+func TestModelOverride_UnpricedChannelModelsUseGlobalPrices(t *testing.T) {
+	ch := Channel{
+		ID:                 5,
+		Status:             StatusActive,
+		GroupIDs:           []int64{60},
+		RestrictModels:     true,
+		BillingModelSource: BillingModelSourceChannelMapped,
+		ModelPricing: []ChannelModelPricing{
+			{Platform: "openai", BillingMode: "token", Models: []string{"gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-unknown-global"}},
+			{Platform: "openai", BillingMode: "token", Models: []string{"gpt-6-luna"}, InputPrice: overridePrice(0.2e-6), OutputPrice: overridePrice(1e-6)},
+		},
+	}
+	svc := NewChannelService(makeStandardRepo(ch, map[int64]string{60: "openai"}), nil, nil, &PricingService{
+		pricingData: map[string]*LiteLLMModelPricing{
+			"gpt-6.2-astra": {InputCostPerToken: 10e-6, OutputCostPerToken: 60e-6},
+			"gpt-6.2-sol":   {InputCostPerToken: 2e-6, OutputCostPerToken: 12e-6},
+		},
+	}, nil)
+	gid := int64(60)
+	for _, tc := range []struct {
+		requested, override string
+		taken               bool
+	}{
+		{"gpt-6.2-astra", "gpt-6.2-sol", true},
+		{"gpt-6.2-astra", "gpt-6-luna", true},
+		{"gpt-6.2-sol", "gpt-6-luna", true},
+		{"gpt-6.2-sol", "gpt-6.2-astra", false},
+		{"gpt-6-luna", "gpt-6.2-sol", false},
+		{"gpt-6.2-astra", "gpt-6-unknown-global", false}, // no price anywhere
+	} {
+		m, _ := svc.ResolveChannelMappingAndRestrict(withOverride(tc.override), &gid, tc.requested)
+		if tc.taken {
+			require.Equal(t, tc.override, m.MappedModel, tc)
+			require.Equal(t, BillingModelSourceRequested, m.BillingModelSource, tc)
+		} else {
+			require.Equal(t, tc.requested, m.MappedModel, tc)
+			require.Equal(t, BillingModelSourceChannelMapped, m.BillingModelSource, tc)
+		}
+	}
 }
