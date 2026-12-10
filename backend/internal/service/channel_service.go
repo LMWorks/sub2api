@@ -614,7 +614,7 @@ func (s *ChannelService) ResolveChannelMapping(ctx context.Context, groupID int6
 	if lk == nil {
 		return ChannelMappingResult{MappedModel: model}
 	}
-	return resolveMapping(lk, groupID, model)
+	return applyModelOverride(ctx, lk, groupID, model, resolveMapping(lk, groupID, model))
 }
 
 // IsModelRestricted 检查模型是否被渠道限制。
@@ -642,7 +642,45 @@ func (s *ChannelService) ResolveChannelMappingAndRestrict(ctx context.Context, g
 	if lk == nil {
 		return ChannelMappingResult{MappedModel: model}, false
 	}
-	return resolveMapping(lk, *groupID, model), false
+	return applyModelOverride(ctx, lk, *groupID, model, resolveMapping(lk, *groupID, model)), false
+}
+
+// applyModelOverride serves the request with the model a fronting proxy asked
+// for (ctxkey.ModelOverride, set by middleware.ModelOverride) while billing it
+// as the model the client named. It is taken only when both models are priced
+// in this group's channel and the override costs no more per input and output
+// token, so the header can only narrow what is served; otherwise the channel's
+// own mapping stands.
+func applyModelOverride(ctx context.Context, lk *channelLookup, groupID int64, model string, result ChannelMappingResult) ChannelMappingResult {
+	if ctx == nil || lk == nil {
+		return result
+	}
+	override, _ := ctx.Value(ctxkey.ModelOverride).(string)
+	override = strings.TrimSpace(override)
+	if override == "" || strings.EqualFold(override, model) {
+		return result
+	}
+	requested := lookupPricingAcrossPlatforms(lk.cache, groupID, lk.platform, strings.ToLower(model))
+	target := lookupPricingAcrossPlatforms(lk.cache, groupID, lk.platform, strings.ToLower(override))
+	if !modelOverridePricedNoHigher(requested, target) {
+		slog.Warn("model override refused", "group_id", groupID, "model", model, "override", override)
+		return result
+	}
+	result.MappedModel = override
+	result.Mapped = true
+	result.BillingModelSource = BillingModelSourceRequested
+	return result
+}
+
+func modelOverridePricedNoHigher(requested, target *ChannelModelPricing) bool {
+	if requested == nil || target == nil {
+		return false
+	}
+	if requested.BillingMode != target.BillingMode {
+		return false
+	}
+	le := func(a, b *float64) bool { return a != nil && b != nil && *a <= *b }
+	return le(target.InputPrice, requested.InputPrice) && le(target.OutputPrice, requested.OutputPrice)
 }
 
 // resolveMapping 基于已查找的渠道信息解析模型映射。
