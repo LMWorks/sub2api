@@ -25,6 +25,10 @@ const (
 	// ReasoningEffortMappingDeny is a mapping target that rejects the request
 	// when the matching source reasoning effort is present.
 	ReasoningEffortMappingDeny = "deny"
+	// ReasoningEffortMappingSourceUnset is a mapping source that matches OpenAI
+	// requests carrying no reasoning effort at all; its target is written into
+	// the request instead of leaving the upstream default in control.
+	ReasoningEffortMappingSourceUnset = "unset"
 )
 
 var openAIReasoningEffortValues = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
@@ -35,6 +39,16 @@ func normalizeReasoningEffortMappingSource(raw string) string {
 		return "none"
 	}
 	return NormalizeMaxReasoningEffort(raw)
+}
+
+// normalizeReasoningEffortMappingRuleSource canonicalizes the source of a
+// configured mapping rule. Unlike normalizeReasoningEffortMappingSource, which
+// reads client-sent values, it also accepts the "unset" pseudo source.
+func normalizeReasoningEffortMappingRuleSource(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), ReasoningEffortMappingSourceUnset) {
+		return ReasoningEffortMappingSourceUnset
+	}
+	return normalizeReasoningEffortMappingSource(raw)
 }
 
 func normalizeReasoningEffortMappingTarget(raw string) string {
@@ -284,7 +298,7 @@ func selectReasoningEffortMapping(mappings []ReasoningEffortMapping, from, reque
 	}
 	candidates := make([]candidate, 0, len(mappings))
 	for i, mapping := range mappings {
-		if normalizeReasoningEffortMappingSource(mapping.From) != from {
+		if normalizeReasoningEffortMappingRuleSource(mapping.From) != from {
 			continue
 		}
 		model := strings.TrimSpace(mapping.Model)
@@ -347,7 +361,7 @@ func NormalizeReasoningEffortMappings(platform string, raw []ReasoningEffortMapp
 	normalized := make([]ReasoningEffortMapping, 0, len(raw))
 	seen := make(map[string]struct{}, len(raw))
 	for i, mapping := range raw {
-		from := normalizeReasoningEffortMappingSource(mapping.From)
+		from := normalizeReasoningEffortMappingRuleSource(mapping.From)
 		to := normalizeReasoningEffortMappingTarget(mapping.To)
 		if from == "" || to == "" {
 			return nil, fmt.Errorf("reasoning effort mapping %d contains an empty or unknown value", i+1)
@@ -355,7 +369,13 @@ func NormalizeReasoningEffortMappings(platform string, raw []ReasoningEffortMapp
 		if len(from) > maxReasoningEffortValueLen || len(to) > maxReasoningEffortValueLen {
 			return nil, fmt.Errorf("reasoning effort mapping %d values cannot exceed %d characters", i+1, maxReasoningEffortValueLen)
 		}
-		if from != "none" {
+		if from == ReasoningEffortMappingSourceUnset && platform != PlatformOpenAI && platform != PlatformComposite {
+			return nil, fmt.Errorf(
+				"reasoning effort mapping %d source: %q is only supported for platforms %q and %q",
+				i+1, ReasoningEffortMappingSourceUnset, PlatformOpenAI, PlatformComposite,
+			)
+		}
+		if from != "none" && from != ReasoningEffortMappingSourceUnset {
 			if _, err := normalizeMaxReasoningEffortForPlatform(platform, from); err != nil {
 				return nil, fmt.Errorf("reasoning effort mapping %d source: %w", i+1, err)
 			}
@@ -704,9 +724,84 @@ func enforceOpenAIGPT63PersistentCeilingFromContext(ctx context.Context, account
 	return applyReasoningEffortPolicy(body, upstreamModel, maxEffort, nil, overLimit, true)
 }
 
-// ApplyOpenAIReasoningEffortPolicy is retained for OpenAI forwarding callers.
+// ApplyOpenAIReasoningEffortPolicy applies the group policy to an OpenAI
+// request. Besides ApplyReasoningEffortPolicy it honours an "unset" mapping:
+// a request that names no reasoning effort anywhere (fields, a configuration
+// update in its input, or a model-name suffix) gets the mapped effort written
+// in, clamped to the group ceiling.
 func ApplyOpenAIReasoningEffortPolicy(body []byte, maxEffort string, mappings []ReasoningEffortMapping, overLimit string) ([]byte, bool, error) {
-	return ApplyReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
+	result, changed, err := ApplyReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
+	if err != nil || len(mappings) == 0 {
+		return result, changed, err
+	}
+	injected, ok, err := applyUnsetReasoningEffortMapping(result, maxEffort, mappings)
+	if err != nil {
+		return body, false, err
+	}
+	if ok {
+		return injected, true, nil
+	}
+	return result, changed, nil
+}
+
+// applyUnsetReasoningEffortMapping writes the "unset" mapping target into a
+// request that carries no reasoning effort. It only touches Responses-shaped
+// bodies (and WebSocket response.create frames) and Chat Completions bodies.
+func applyUnsetReasoningEffortMapping(body []byte, maxEffort string, mappings []ReasoningEffortMapping) ([]byte, bool, error) {
+	if len(body) == 0 {
+		return body, false, nil
+	}
+	path := openAIReasoningEffortDefaultPath(body)
+	if path == "" {
+		return body, false, nil
+	}
+	requestModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+	if explicitRequestedReasoningEffortFromBody(body) != "" || canonicalReasoningEffortFromModelSuffix(requestModel) != "" {
+		return body, false, nil
+	}
+	mapping, ok := selectReasoningEffortMapping(mappings, ReasoningEffortMappingSourceUnset, requestModel)
+	if !ok {
+		return body, false, nil
+	}
+	if isReasoningEffortMappingDeny(mapping.To) {
+		return body, false, &ReasoningEffortMappingDeniedError{Requested: ReasoningEffortMappingSourceUnset}
+	}
+	effective := NormalizeMaxReasoningEffort(mapping.To)
+	rank, recognized := reasoningEffortRank(effective)
+	if !recognized {
+		return body, false, nil
+	}
+	// The client asked for nothing, so a ceiling below the mapped default
+	// lowers it rather than rejecting the request.
+	if maxRank, hasMax := reasoningEffortRank(maxEffort); hasMax && rank > maxRank {
+		effective = NormalizeMaxReasoningEffort(maxEffort)
+	}
+	updated, err := sjson.SetBytes(body, path, effective)
+	if err != nil {
+		return body, false, nil
+	}
+	return updated, true, nil
+}
+
+// openAIReasoningEffortDefaultPath picks where a missing effort belongs, or ""
+// when the body is not a request that takes one.
+func openAIReasoningEffortDefaultPath(body []byte) string {
+	if eventType := gjson.GetBytes(body, "type"); eventType.Exists() && eventType.String() != "response.create" {
+		return ""
+	}
+	if !gjson.GetBytes(body, "model").Exists() {
+		return ""
+	}
+	hasInput := gjson.GetBytes(body, "input").Exists()
+	hasMessages := gjson.GetBytes(body, "messages").Exists()
+	switch {
+	case hasInput && !hasMessages:
+		return "reasoning.effort"
+	case hasMessages && !hasInput:
+		return "reasoning_effort"
+	default:
+		return ""
+	}
 }
 
 // isGPT63PersistentEffort reports Codex CLI's wire value ("disabled") for
