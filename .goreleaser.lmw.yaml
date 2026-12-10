@@ -1,0 +1,57 @@
+# LMWorks build of the klno fork: only the Linux archives the cluster installs,
+# named and checksummed exactly like klno's (sub2api_<version>_linux_<arch>.tar.gz
+# + checksums.txt), so the cluster's download, verify and unpack path is the same.
+version: 2
+
+project_name: sub2api
+
+builds:
+  - id: sub2api
+    dir: backend
+    main: ./cmd/server
+    binary: sub2api
+    flags:
+      - -tags=embed
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X main.Commit={{.Commit}}
+      - -X main.Date={{.Date}}
+      - -X main.BuildType=release
+
+archives:
+  - id: default
+    formats: [tar.gz]
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    files:
+      - LICENSE*
+      - README*
+      - deploy/*
+
+snapshot:
+  # Dry runs keep the real names so the archive checks still apply.
+  version_template: '{{ trimprefix .Tag "v" }}'
+
+checksum:
+  name_template: 'checksums.txt'
+  algorithm: sha256
+
+changelog:
+  disable: true
+
+release:
+  github:
+    owner: LMWorks
+    name: sub2api
+  draft: false
+  prerelease: false # vX.Y.Z-lmw.N must show as releases/latest
+  name_template: "Sub2API {{.Version}}"
+  header: |
+    LMWorks build of {{ .Env.KLNO_TAG }} (KlN-4096/sub2api) with the LMWorks patches on top.
