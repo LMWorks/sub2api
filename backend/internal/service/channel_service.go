@@ -614,7 +614,7 @@ func (s *ChannelService) ResolveChannelMapping(ctx context.Context, groupID int6
 	if lk == nil {
 		return ChannelMappingResult{MappedModel: model}
 	}
-	return applyModelOverride(ctx, lk, groupID, model, resolveMapping(lk, groupID, model))
+	return s.applyModelOverride(ctx, lk, groupID, model, resolveMapping(lk, groupID, model))
 }
 
 // IsModelRestricted 检查模型是否被渠道限制。
@@ -642,16 +642,17 @@ func (s *ChannelService) ResolveChannelMappingAndRestrict(ctx context.Context, g
 	if lk == nil {
 		return ChannelMappingResult{MappedModel: model}, false
 	}
-	return applyModelOverride(ctx, lk, *groupID, model, resolveMapping(lk, *groupID, model)), false
+	return s.applyModelOverride(ctx, lk, *groupID, model, resolveMapping(lk, *groupID, model)), false
 }
 
 // applyModelOverride serves the request with the model a fronting proxy asked
 // for (ctxkey.ModelOverride, set by middleware.ModelOverride) while billing it
-// as the model the client named. It is taken only when both models are priced
-// in this group's channel and the override costs no more per input and output
-// token, so the header can only narrow what is served; otherwise the channel's
-// own mapping stands.
-func applyModelOverride(ctx context.Context, lk *channelLookup, groupID int64, model string, result ChannelMappingResult) ChannelMappingResult {
+// as the model the client named. It is taken only when the group's channel
+// lists both models and the override costs no more per input and output
+// token, each price being the channel's where it sets one and the global
+// price list's otherwise (as billing resolves it), so the header can only
+// narrow what is served; otherwise the channel's own mapping stands.
+func (s *ChannelService) applyModelOverride(ctx context.Context, lk *channelLookup, groupID int64, model string, result ChannelMappingResult) ChannelMappingResult {
 	if ctx == nil || lk == nil {
 		return result
 	}
@@ -662,7 +663,7 @@ func applyModelOverride(ctx context.Context, lk *channelLookup, groupID int64, m
 	}
 	requested := lookupPricingAcrossPlatforms(lk.cache, groupID, lk.platform, strings.ToLower(model))
 	target := lookupPricingAcrossPlatforms(lk.cache, groupID, lk.platform, strings.ToLower(override))
-	if !modelOverridePricedNoHigher(requested, target) {
+	if !modelOverridePricedNoHigher(s.effectiveTokenPrices(model, requested), s.effectiveTokenPrices(override, target)) {
 		slog.Warn("model override refused", "group_id", groupID, "model", model, "override", override)
 		return result
 	}
@@ -672,15 +673,42 @@ func applyModelOverride(ctx context.Context, lk *channelLookup, groupID int64, m
 	return result
 }
 
-func modelOverridePricedNoHigher(requested, target *ChannelModelPricing) bool {
-	if requested == nil || target == nil {
+// tokenPrices is what a model costs per input and output token in a channel.
+type tokenPrices struct {
+	mode          BillingMode
+	input, output float64
+}
+
+// effectiveTokenPrices is nil when the channel does not list the model or no
+// price is known for either direction.
+func (s *ChannelService) effectiveTokenPrices(model string, cp *ChannelModelPricing) *tokenPrices {
+	if cp == nil {
+		return nil
+	}
+	in, out := cp.InputPrice, cp.OutputPrice
+	if (in == nil || out == nil) && s != nil && s.pricingService != nil {
+		if g := s.pricingService.GetModelPricing(model); g != nil {
+			if in == nil && g.InputCostPerToken > 0 {
+				v := g.InputCostPerToken
+				in = &v
+			}
+			if out == nil && g.OutputCostPerToken > 0 {
+				v := g.OutputCostPerToken
+				out = &v
+			}
+		}
+	}
+	if in == nil || out == nil {
+		return nil
+	}
+	return &tokenPrices{mode: cp.BillingMode, input: *in, output: *out}
+}
+
+func modelOverridePricedNoHigher(requested, target *tokenPrices) bool {
+	if requested == nil || target == nil || requested.mode != target.mode {
 		return false
 	}
-	if requested.BillingMode != target.BillingMode {
-		return false
-	}
-	le := func(a, b *float64) bool { return a != nil && b != nil && *a <= *b }
-	return le(target.InputPrice, requested.InputPrice) && le(target.OutputPrice, requested.OutputPrice)
+	return target.input <= requested.input && target.output <= requested.output
 }
 
 // resolveMapping 基于已查找的渠道信息解析模型映射。
