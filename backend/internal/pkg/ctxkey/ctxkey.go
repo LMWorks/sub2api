@@ -23,6 +23,11 @@ const (
 	// RequestID 为服务端生成/透传的请求 ID。
 	RequestID Key = "ctx_request_id"
 
+	// ModelOverride is the model a fronting proxy (sub2api-tee) asks this request
+	// to be served with instead of the one the client named; see
+	// middleware.ModelOverride and ChannelService.applyModelOverride.
+	ModelOverride Key = "ctx_model_override"
+
 	// ClientRequestID 客户端请求的唯一标识，用于追踪请求全生命周期（用于 Ops 监控与排障）。
 	ClientRequestID Key = "ctx_client_request_id"
 

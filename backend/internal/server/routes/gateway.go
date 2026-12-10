@@ -46,7 +46,8 @@ func RegisterGatewayRoutes(
 		}
 		bodyLimit(c)
 	}
-	clientRequestID := middleware.ClientRequestID()
+	// Every gateway path runs clientRequestID, so the tee model override rides on it.
+	clientRequestID := middleware.WithModelOverride(middleware.ClientRequestID())
 	opsErrorLogger := handler.OpsErrorLoggerMiddleware(opsService)
 	endpointNorm := handler.InboundEndpointMiddleware()
 	compositeTarget := compositeTargetPlatformMiddleware(compositeResolver)
