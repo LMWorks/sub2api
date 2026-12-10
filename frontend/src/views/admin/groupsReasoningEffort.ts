@@ -12,7 +12,9 @@ const openAIReasoningEffortValues = [
   "xhigh",
   "max",
 ] as const;
+export const reasoningEffortSourceUnset = "unset";
 const openAIReasoningEffortSourceValues = [
+  reasoningEffortSourceUnset,
   "none",
   ...openAIReasoningEffortValues,
 ] as const;
@@ -61,7 +63,12 @@ export function reasoningEffortSourceOptionsForPlatform(
   platform: GroupPlatform,
 ) {
   return (supportsReasoningEffortPolicyPlatform(platform)
-    ? openAIReasoningEffortSourceValues
+    ? openAIReasoningEffortSourceValues.filter(
+        (value) =>
+          value !== reasoningEffortSourceUnset ||
+          platform === "openai" ||
+          platform === "composite",
+      )
     : []
   ).map((value) => ({ value, label: value }));
 }
@@ -94,6 +101,11 @@ export function normalizeReasoningEffortSourceForPlatform(
   value: string | null | undefined,
 ): string {
   const normalized = value?.trim().toLowerCase() ?? "";
+  if (normalized === reasoningEffortSourceUnset) {
+    return platform === "openai" || platform === "composite"
+      ? reasoningEffortSourceUnset
+      : "";
+  }
   return supportsReasoningEffortPolicyPlatform(platform) &&
     normalized === "none"
     ? "none"

@@ -40,7 +40,7 @@ describe("groupsReasoningEffort", () => {
         reasoningEffortSourceOptionsForPlatform(platform).map(
           (option) => option.value,
         ),
-      ).toEqual(["none", ...expected]);
+      ).toEqual(["unset", "none", ...expected]);
       expect(
         reasoningEffortTargetOptionsForPlatform(platform).map(
           (option) => option.value,
@@ -93,6 +93,13 @@ describe("groupsReasoningEffort", () => {
     ]);
     expect(validateReasoningEffortMappings(rows, "openai")).toEqual({});
     expect(normalizeReasoningEffortSourceForPlatform("composite", " NONE ")).toBe("none");
+    expect(normalizeReasoningEffortSourceForPlatform("openai", " Unset ")).toBe("unset");
+    expect(normalizeReasoningEffortSourceForPlatform("anthropic", "unset")).toBe("");
+    expect(
+      reasoningEffortMappingsToAPI(
+        reasoningEffortMappingsToRows([{ from: "unset", to: "low" }], "openai"),
+      ),
+    ).toEqual([{ from: "unset", to: "low" }]);
 
     const invalidTarget = createReasoningEffortMappingRow({
       from: "low",

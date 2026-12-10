@@ -94,7 +94,7 @@ jobs:
           set -euo pipefail
           go build ./...
           go test -tags=unit -count=1 ./internal/server/middleware -run 'ModelOverride'
-          go test -tags=unit -count=1 ./internal/service -run 'ModelOverride|ResolveChannelMapping|CodexFingerprintConvergence|CodexAccountIdentity|CodexFingerprint|CodexDeviceWireProfile|OAuthPassthrough|BuildOpenAIWSHeaders|SetupTokenCompat|IngressSession|CPR|OAuthOnlyGroupPredicate' 2>&1 | grep -vE '"level":"(DEBUG|INFO|WARN)"' | tail -20
+          go test -tags=unit -count=1 ./internal/service -run 'ModelOverride|ResolveChannelMapping|CodexFingerprintConvergence|CodexAccountIdentity|CodexFingerprint|CodexDeviceWireProfile|OAuthPassthrough|BuildOpenAIWSHeaders|SetupTokenCompat|IngressSession|CPR|OAuthOnlyGroupPredicate|ReasoningEffort' 2>&1 | grep -vE '"level":"(DEBUG|INFO|WARN)"' | tail -20
 
       - name: Push, tag, release
         if: steps.k.outputs.go == 'true'
