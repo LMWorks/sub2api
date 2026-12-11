@@ -415,22 +415,21 @@ func TestCPRDelegationWSKeepsFrameDespiteDenyAndMapping(t *testing.T) {
 	require.Equal(t, first, string(rawRelayRecv(t, h.upstream.frames)))
 }
 
-func TestCPRDelegationWSHandshakeUnavailableReachesClientWithoutFailover(t *testing.T) {
+func TestCPRDelegationWSHandshakeOverloadFailsOver(t *testing.T) {
 	h := startRawRelayWS(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Retry-After", "7")
 		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = io.WriteString(w, `{"error":{"code":"no_available_provider","message":"no provider"}}`)
+		_, _ = io.WriteString(w, `{"error":{"code":"server_is_overloaded","message":"Our servers are currently overloaded."}}`)
 	}, nil, rawRelayWSFirstFrame, nil)
-	event := h.clientReads(t)
-	require.EqualValues(t, 503, gjson.GetBytes(event, "status").Int())
-	require.Equal(t, "no_available_provider", gjson.GetBytes(event, "error.code").String())
-	_, err := readPassthroughLifecycleFrame(t, h.client, 3*time.Second)
-	require.Equal(t, coderws.StatusInternalError, coderws.CloseStatus(err))
-	serverErr := rawRelayRecv(t, h.serverErr)
-	require.ErrorIs(t, serverErr, ErrOpenAIRawRelayNotAccountFault)
+
 	var failoverErr *UpstreamFailoverError
-	require.False(t, errors.As(serverErr, &failoverErr))
+	require.ErrorAs(t, rawRelayRecv(t, h.serverErr), &failoverErr)
+	require.True(t, failoverErr.RawRelayResponse)
+	require.Equal(t, http.StatusServiceUnavailable, failoverErr.StatusCode)
+	event := failoverErr.ResponseBody
+	require.Equal(t, "error", gjson.GetBytes(event, "type").String())
+	require.Equal(t, "server_is_overloaded", gjson.GetBytes(event, "error.code").String())
 }
 
 func TestOpenAIRawRelayWSHandshakeUnavailableFailsOver(t *testing.T) {
