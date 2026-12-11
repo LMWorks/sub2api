@@ -5,7 +5,6 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1331,7 +1330,7 @@ func TestCPRJoinsOpenAIUpstreamCostPool(t *testing.T) {
 // 主线同源。cpr 进了 429 延迟（handle429 / markOpenAIOAuth429RateLimited 在窗口内
 // 不落库不熔断），这里若仍按旧谓词判成不可同账号重试，cpr 在 2 分钟窗口内既不
 // 冷却也不重试，调度器会反复选中它反复 429。
-func TestCPRImages429IsDelegatedWithoutRetry(t *testing.T) {
+func TestCPRImages429FailsOver(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	body := []byte(`{"model":"gpt-image-1","prompt":"draw a cat","response_format":"b64_json"}`)
 	req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", bytes.NewReader(body))
@@ -1352,10 +1351,11 @@ func TestCPRImages429IsDelegatedWithoutRetry(t *testing.T) {
 
 	require.Nil(t, result)
 	var failoverErr *UpstreamFailoverError
-	require.Error(t, err)
-	require.False(t, errors.As(err, &failoverErr))
-	require.Equal(t, http.StatusTooManyRequests, rec.Code)
-	require.Equal(t, "1", rec.Header().Get("Retry-After"))
+	require.ErrorAs(t, err, &failoverErr)
+	require.True(t, failoverErr.RawRelayResponse)
+	require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
+	require.Equal(t, "1", failoverErr.ResponseHeaders.Get("Retry-After"))
+	require.False(t, c.Writer.Written())
 }
 
 // TestCPR429FastPathSemanticsMatchOAuth：/responses 主线的 429 快路径三件套
@@ -1391,7 +1391,7 @@ func TestCPR429FastPathSemanticsMatchOAuth(t *testing.T) {
 
 // TestCPRAlphaSearch429CarriesSameAccountRetryWindow：/alpha/search 两条分支的 429
 // 闸门与 /responses 主线同源（同 images）。
-func TestCPRAlphaSearch429IsDelegatedWithoutRetry(t *testing.T) {
+func TestCPRAlphaSearch429FailsOver(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	body := []byte(`{"id":"search-session","model":"gpt-5.6-sol","commands":{}}`)
 	recorder := httptest.NewRecorder()
@@ -1413,9 +1413,9 @@ func TestCPRAlphaSearch429IsDelegatedWithoutRetry(t *testing.T) {
 
 	require.Nil(t, result)
 	var failoverErr *UpstreamFailoverError
-	require.Error(t, err)
-	require.False(t, errors.As(err, &failoverErr))
-	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
+	require.ErrorAs(t, err, &failoverErr)
+	require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
+	require.False(t, c.Writer.Written())
 	require.Equal(t, "127.0.0.1:18081", upstream.lastReq.URL.Host)
 }
 
