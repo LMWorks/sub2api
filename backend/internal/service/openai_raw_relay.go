@@ -25,8 +25,10 @@ import (
 // extra.openai_raw_relay 打开（下一跳是另一个 sub2api 时用）。
 //
 // 与透传路径的区别：不做头白名单、兼容改写、错误脱敏、重试、熔断和账号状态变更。
-// CPR 不在本层换号；apikey 中继只有上游「整体不可用」才换号，换不了由 handler
-// 原样写回最后一次的上游响应（UpstreamFailoverError.RawRelayResponse）。
+// apikey 中继只有上游「整体不可用」才换号。一个 CPR 账号只对应 CPR 里的一个 OpenAI
+// 登录，那个登录过载、限流或不可达就是这个账号用不了，按 OpenAI 账号的规矩换号
+// （cprRelayShouldFailover；流式在第一帧输出前也换）。换不了由 handler 原样写回
+// 最后一次的上游响应（UpstreamFailoverError.RawRelayResponse）。
 
 const openAIRawRelayExtraKey = "openai_raw_relay"
 
@@ -125,7 +127,15 @@ func (s *OpenAIGatewayService) forwardOpenAIRawRelay(ctx context.Context, c *gin
 
 	var relay openAIRawRelayOutcome
 	if isEventStreamResponse(resp.Header) {
-		relay, err = s.relayOpenAIRawStream(ctx, c, resp, startTime)
+		relay, err = s.relayOpenAIRawStream(ctx, c, account, resp, startTime)
+		var failoverErr *UpstreamFailoverError
+		if errors.As(err, &failoverErr) {
+			// Nothing was written: drop this attempt's headers before the next account's.
+			for key := range resp.Header {
+				c.Writer.Header().Del(key)
+			}
+			return nil, failoverErr
+		}
 	} else {
 		relay, err = s.relayOpenAIRawBody(c, resp)
 	}
@@ -416,7 +426,10 @@ func (s *OpenAIGatewayService) recordOpenAIRawRelayUpstreamError(c *gin.Context,
 	if hit, code, msg := detectOpenAICyberPolicy(body); hit {
 		MarkOpsCyberPolicy(c, CyberPolicyMark{Code: code, Message: msg, Body: truncateString(string(body), 4096), UpstreamStatus: status})
 	}
-	unavailable := !account.IsCPR() && isOpenAIRawRelayUnavailable(status, header, body)
+	unavailable := isOpenAIRawRelayUnavailable(status, header, body)
+	if account.IsCPR() {
+		unavailable = cprRelayShouldFailover(c, status, header, body)
+	}
 	kind := "http_error"
 	if unavailable {
 		kind = "failover"
@@ -464,11 +477,9 @@ func (s *OpenAIGatewayService) openAIRawRelayTransportError(ctx context.Context,
 	if ctx.Err() != nil {
 		return err
 	}
-	if account.IsCPR() {
-		// WebSocket 连接已升级，错误由 WS 调用方转成错误帧；HTTP 则在这里提交 502。
-		if !strings.EqualFold(c.GetHeader("Upgrade"), "websocket") {
-			WriteOpenAIRawRelayUpstreamResponse(c, http.StatusBadGateway, nil, openAITransportFailoverBody)
-		}
+	if account.IsCPR() && cprRelayIsContinuation(c) {
+		// 接着上一轮的请求换了登录也续不上：就地回 502。
+		WriteOpenAIRawRelayUpstreamResponse(c, http.StatusBadGateway, nil, openAITransportFailoverBody)
 		return openAIRawRelayNotAccountFault(fmt.Errorf("cpr upstream request failed: %s", safeErr))
 	}
 	return &UpstreamFailoverError{
@@ -539,7 +550,12 @@ type openAIRawRelayOutcome struct {
 }
 
 // relayOpenAIRawStream 逐行原样转发 SSE，旁路解析记账字段。转发字节不经过解析结果。
-func (s *OpenAIGatewayService) relayOpenAIRawStream(ctx context.Context, c *gin.Context, resp *http.Response, startTime time.Time) (out openAIRawRelayOutcome, err error) {
+//
+// CPR 账号（不接着上一轮时）先压住开头的元数据帧（response.created 等），直到第一帧
+// 真正的输出：那一帧若是可换号的 error / response.failed（OpenAI 过载、限流），客户端
+// 什么都还没收到，返回 *UpstreamFailoverError 让 handler 换号；否则把压住的帧原样补发，
+// 之后照常逐行转发。
+func (s *OpenAIGatewayService) relayOpenAIRawStream(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, startTime time.Time) (out openAIRawRelayOutcome, err error) {
 	observer := upstreamResponseModelObserverFromContext(c)
 	images := newOpenAIImageOutputCounter()
 	eventType := ""
@@ -547,14 +563,51 @@ func (s *OpenAIGatewayService) relayOpenAIRawStream(ctx context.Context, c *gin.
 		out.imageCount, out.imageSizes = images.Count(), images.Sizes()
 	}()
 
-	if !c.Writer.Written() {
-		c.Writer.WriteHeader(resp.StatusCode)
+	hold := account.IsCPR() && !cprRelayIsContinuation(c) && !c.Writer.Written()
+	var held []byte
+	holdType := ""
+	release := func() error {
+		hold = false
+		if !c.Writer.Written() {
+			c.Writer.WriteHeader(resp.StatusCode)
+		}
+		if len(held) > 0 {
+			if _, werr := c.Writer.Write(held); werr != nil {
+				return werr
+			}
+			held = nil
+		}
+		c.Writer.Flush()
+		return nil
 	}
-	c.Writer.Flush()
+	if !hold {
+		if !c.Writer.Written() {
+			c.Writer.WriteHeader(resp.StatusCode)
+		}
+		c.Writer.Flush()
+	}
 	reader := bufio.NewReaderSize(resp.Body, 32<<10)
 	for {
 		line, readErr := reader.ReadBytes('\n')
-		if len(line) > 0 {
+		if len(line) > 0 && hold {
+			held = append(held, line...)
+			var verdict cprStreamVerdict
+			holdType, verdict = s.judgeCPRStreamLine(c, account, line, holdType)
+			switch {
+			case verdict.failover != nil:
+				return out, verdict.failover
+			case verdict.output || len(held) > cprStreamHoldMaxBytes:
+				if err = release(); err != nil {
+					out.clientGone = true
+					return out, err
+				}
+			}
+			// Bookkeeping only; nothing here depends on whether the line went out yet.
+			eventType = s.observeOpenAIRawSSELine(c, &out, observer, images, line, eventType, startTime)
+			if readErr == nil {
+				continue
+			}
+		} else if len(line) > 0 {
 			if _, err = c.Writer.Write(line); err != nil {
 				out.clientGone = true
 				return out, err
@@ -566,6 +619,12 @@ func (s *OpenAIGatewayService) relayOpenAIRawStream(ctx context.Context, c *gin.
 		}
 		if readErr == nil {
 			continue
+		}
+		if hold {
+			if err = release(); err != nil {
+				out.clientGone = true
+				return out, err
+			}
 		}
 		c.Writer.Flush()
 		if readErr == io.EOF {
@@ -685,4 +744,118 @@ func (s *OpenAIGatewayService) openAIRawRelayResult(c *gin.Context, resp *http.R
 		}
 	}
 	return result
+}
+
+// cprStreamHoldMaxBytes bounds what a CPR stream holds back before its first output.
+const cprStreamHoldMaxBytes = 256 << 10
+
+// cprRelayIsContinuation: the request goes on from an earlier response, which only the
+// OpenAI login that made it knows; another account would answer previous_response_not_found.
+func cprRelayIsContinuation(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	preread, _ := c.Request.Body.(*httputil.PrereadBody)
+	if original, exists := c.Get(cprOriginalBodyKey); exists {
+		if saved, ok := original.(*httputil.PrereadBody); ok {
+			preread = saved
+		}
+	}
+	return strings.TrimSpace(gjson.GetBytes(preread.Bytes(), "previous_response_id").String()) != ""
+}
+
+// cprRelayShouldFailover decides for a CPR account's error response. One CPR account
+// is one OpenAI login, so CPR's own refusals and the login's overload, rate limits and
+// outages all mean "this account, not the request": switch, as for an OpenAI account.
+// The request's own faults (bad request, context window, cyber policy) and a
+// continuation of an earlier response stay with this account.
+func cprRelayShouldFailover(c *gin.Context, status int, header http.Header, body []byte) bool {
+	if hit, _, _ := detectOpenAICyberPolicy(body); hit {
+		return false
+	}
+	if isOpenAIContextWindowError("", body) {
+		return false
+	}
+	if cprRelayIsContinuation(c) {
+		return false
+	}
+	if isOpenAIRawRelayUnavailable(status, header, body) || isOpenAIHTTPUpstreamAccessStateError(status, "", body) {
+		return true
+	}
+	switch status {
+	case http.StatusTooManyRequests, 529, http.StatusInternalServerError, http.StatusBadGateway,
+		http.StatusServiceUnavailable, http.StatusGatewayTimeout, 520, 521, 522, 523, 524:
+		return true
+	}
+	return false
+}
+
+type cprStreamVerdict struct {
+	output   bool                   // the first frame of real output: stop holding
+	failover *UpstreamFailoverError // the first frame is a failure worth another account
+}
+
+// judgeCPRStreamLine looks at one held SSE line. eventType carries an "event:" line
+// to the "data:" line after it.
+func (s *OpenAIGatewayService) judgeCPRStreamLine(c *gin.Context, account *Account, line []byte, eventType string) (string, cprStreamVerdict) {
+	text := strings.TrimRight(string(line), "\r\n")
+	if text == "" {
+		return "", cprStreamVerdict{}
+	}
+	if event, ok := extractOpenAISSEEventLine(text); ok {
+		return event, cprStreamVerdict{}
+	}
+	data, ok := extractOpenAISSEDataLine(text)
+	if !ok {
+		return eventType, cprStreamVerdict{}
+	}
+	payload := []byte(data)
+	effective := effectiveOpenAISSEEventType(payload, eventType)
+	if openAIStreamEventIsMetadata(effective) {
+		return eventType, cprStreamVerdict{}
+	}
+	if effective != "error" && effective != "response.failed" {
+		return eventType, cprStreamVerdict{output: true}
+	}
+	message := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(payload)))
+	if message == "" {
+		message = strings.TrimSpace(gjson.GetBytes(payload, "response.error.message").String())
+	}
+	should := openAIStreamErrorEventShouldFailover(payload, message)
+	if effective == "response.failed" {
+		should = openAIStreamFailedEventShouldFailover(payload, message)
+	}
+	if !should {
+		return eventType, cprStreamVerdict{output: true}
+	}
+	status := openAIStreamFailureStatus(payload, message)
+	if status < http.StatusBadRequest {
+		status = http.StatusServiceUnavailable
+	}
+	errObj := gjson.GetBytes(payload, "error")
+	if !errObj.Exists() {
+		errObj = gjson.GetBytes(payload, "response.error")
+	}
+	body := []byte(`{"error":` + errObj.Raw + `}`)
+	if !errObj.Exists() || !gjson.ValidBytes(body) {
+		body = openAITransportFailoverBody
+	}
+	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+		ProxyID:            opsUpstreamProxyID(account),
+		ProxyName:          opsUpstreamProxyName(account),
+		Platform:           account.Platform,
+		AccountID:          account.ID,
+		AccountName:        account.Name,
+		UpstreamStatusCode: status,
+		Passthrough:        true,
+		Kind:               "failover",
+		Message:            message,
+	})
+	return eventType, cprStreamVerdict{failover: &UpstreamFailoverError{
+		StatusCode:       status,
+		ResponseBody:     body,
+		ResponseHeaders:  http.Header{"Content-Type": []string{"application/json"}},
+		Scope:            GatewayFailureScopeProvider,
+		RawRelayResponse: true,
+	}}
 }
