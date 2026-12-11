@@ -514,11 +514,7 @@ func (s *OpenAIGatewayService) openAIRawRelayWSDialError(
 ) error {
 	logOpenAIRawRelayWS("dial_failed account_id=%d status=%d err=%s", account.ID, status, err.Error())
 	if status == 0 {
-		transportErr := s.openAIRawRelayTransportError(ctx, c, account, err)
-		if account.IsCPR() && ctx.Err() == nil {
-			WriteOpenAIRawRelayWSError(c, clientConn, openAIRawRelayWSErrorEvent(http.StatusBadGateway, nil, openAITransportFailoverBody))
-		}
-		return transportErr
+		return s.openAIRawRelayTransportError(ctx, c, account, err)
 	}
 	var handshakeErr *openAIWSHandshakeError
 	var body []byte
