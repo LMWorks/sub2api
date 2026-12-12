@@ -108,6 +108,8 @@ jobs:
           n=$(git tag -l "v${up}-lmw.*" | sed -E 's/.*-lmw\.([0-9]+)$/\1/' | sort -n | tail -1)
           tag="v${up}-lmw.$(( ${n:-0} + 1 ))"
           git push --force-with-lease origin "$BRANCH"
+          # lmw-release finds the klno base with git describe, so the fork needs klno's tag too.
+          git push origin "refs/tags/${{ steps.k.outputs.latest }}"
           git tag -a "$tag" -m "LMWorks build on ${{ steps.k.outputs.latest }}"
           git push origin "$tag"
           gh workflow run lmw-release.yml --ref "$BRANCH" -f tag="$tag"
