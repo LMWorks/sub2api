@@ -180,3 +180,10 @@ func bindOpenAIReasoningEffortPolicyForMessagesRequest(c *gin.Context, apiKey *s
 	}
 	c.Request = c.Request.WithContext(service.WithOpenAIReasoningEffortPolicyForMessages(c.Request.Context(), body, maxEffort, mappings, overLimit))
 }
+
+// openAIWSReasoningEffortPolicyForAccount returns the group reasoning-effort
+// policy for an OpenAI WebSocket attempt. This fork has no composite account
+// pools, so only the request-level policy applies.
+func openAIWSReasoningEffortPolicyForAccount(c *gin.Context, apiKey *service.APIKey, account *service.Account) (string, []service.ReasoningEffortMapping, string, bool) {
+	return openAIReasoningEffortPolicyForRequest(c, apiKey)
+}
