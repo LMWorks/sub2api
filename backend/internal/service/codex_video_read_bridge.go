@@ -892,7 +892,7 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 	}
 	SetOpsUpstreamModel(c, upstreamModel)
 
-	proxyURL, err := resolveConfiguredProxyURL(ctx, nil, account.ProxyID, account.Proxy)
+	proxyURL, err := resolveBoundProxyURL(ctx, nil, account)
 	if err != nil {
 		return nil, s.writeOpenAIVideoLocalError(c, http.StatusBadGateway, "upstream_error", "Configured media proxy is unavailable", err)
 	}

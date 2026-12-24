@@ -2152,7 +2152,7 @@ func (s *adminServiceImpl) EnsureOpenAIPrivacy(ctx context.Context, account *Acc
 		return ""
 	}
 
-	proxyURL, err := resolveConfiguredProxyURL(ctx, s.proxyRepo, account.ProxyID, account.Proxy)
+	proxyURL, err := resolveBoundProxyURL(ctx, s.proxyRepo, account)
 	if err != nil {
 		logger.LegacyPrintf("service.admin", "openai_privacy_proxy_failed: account_id=%d err=%v", account.ID, err)
 		return PrivacyModeFailed
@@ -2185,7 +2185,7 @@ func (s *adminServiceImpl) ForceOpenAIPrivacy(ctx context.Context, account *Acco
 		return ""
 	}
 
-	proxyURL, err := resolveConfiguredProxyURL(ctx, s.proxyRepo, account.ProxyID, account.Proxy)
+	proxyURL, err := resolveBoundProxyURL(ctx, s.proxyRepo, account)
 	if err != nil {
 		logger.LegacyPrintf("service.admin", "openai_privacy_proxy_failed: account_id=%d err=%v", account.ID, err)
 		return PrivacyModeFailed
@@ -2230,7 +2230,7 @@ func (s *adminServiceImpl) EnsureAntigravityPrivacy(ctx context.Context, account
 	var proxyURL string
 	if account.ProxyID != nil {
 		if p, err := s.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && p != nil {
-			proxyURL = p.URL()
+			proxyURL = p.ForAccount(account).URL()
 		}
 	}
 
@@ -2263,7 +2263,7 @@ func (s *adminServiceImpl) ForceAntigravityPrivacy(ctx context.Context, account 
 	var proxyURL string
 	if account.ProxyID != nil {
 		if p, err := s.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && p != nil {
-			proxyURL = p.URL()
+			proxyURL = p.ForAccount(account).URL()
 		}
 	}
 

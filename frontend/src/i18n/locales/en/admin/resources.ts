@@ -147,6 +147,7 @@ export default {
       host: 'Host',
       port: 'Port',
       username: 'Username (Optional)',
+      usernameAccountHint: '{placeholder} becomes the ID of the account using the proxy (a shadow account uses its parent\'s); it is 0 when testing the proxy or signing in a new account. A password is required.',
       password: 'Password (Optional)',
       status: 'Status',
       enterProxyName: 'Enter proxy name',

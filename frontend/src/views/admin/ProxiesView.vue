@@ -483,6 +483,7 @@
             class="input"
             :placeholder="t('admin.proxies.optionalAuth')"
           />
+          <p class="input-hint">{{ t('admin.proxies.usernameAccountHint', { placeholder: '{account_id}' }) }}</p>
         </div>
         <div>
           <label class="input-label">{{ t('admin.proxies.password') }}</label>
@@ -711,6 +712,7 @@
         <div>
           <label class="input-label">{{ t('admin.proxies.username') }}</label>
           <input v-model="editForm.username" type="text" class="input" />
+          <p class="input-hint">{{ t('admin.proxies.usernameAccountHint', { placeholder: '{account_id}' }) }}</p>
         </div>
         <div>
           <label class="input-label">{{ t('admin.proxies.password') }}</label>

@@ -98,7 +98,7 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 	routingServiceTier string,
 ) (http.Header, openAIWSSessionHeaderResolution, error) {
 	if account != nil && account.Platform == PlatformOpenAI {
-		if _, err := resolveConfiguredProxyURL(ctx, nil, account.ProxyID, account.Proxy); err != nil {
+		if _, err := resolveBoundProxyURL(ctx, nil, account); err != nil {
 			return nil, openAIWSSessionHeaderResolution{}, err
 		}
 	}

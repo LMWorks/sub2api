@@ -1467,7 +1467,7 @@ func (s *TokenRefreshService) ensureOpenAIPrivacy(ctx context.Context, account *
 		return
 	}
 
-	proxyURL, err := resolveConfiguredProxyURL(ctx, s.proxyRepo, account.ProxyID, account.Proxy)
+	proxyURL, err := resolveBoundProxyURL(ctx, s.proxyRepo, account)
 	if err != nil {
 		slog.Warn("token_refresh.privacy_proxy_failed", "account_id", account.ID, "error", err)
 		return
@@ -1514,7 +1514,7 @@ func (s *TokenRefreshService) ensureAntigravityPrivacy(ctx context.Context, acco
 	var proxyURL string
 	if account.ProxyID != nil && s.proxyRepo != nil {
 		if p, err := s.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && p != nil {
-			proxyURL = p.URL()
+			proxyURL = p.ForAccount(account).URL()
 		}
 	}
 

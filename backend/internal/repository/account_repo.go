@@ -354,7 +354,7 @@ func (r *accountRepository) GetByIDs(ctx context.Context, ids []int64) ([]*servi
 
 		// Prefer the preloaded proxy edge when available.
 		if entAcc.Edges.Proxy != nil {
-			out.Proxy = proxyEntityToService(entAcc.Edges.Proxy)
+			out.Proxy = proxyEntityToService(entAcc.Edges.Proxy).ForAccount(out)
 		}
 
 		if groups, ok := groupsByAccount[entAcc.ID]; ok {
@@ -3739,7 +3739,7 @@ func (r *accountRepository) accountsToService(ctx context.Context, accounts []*d
 		}
 		if acc.ProxyID != nil {
 			if proxy, ok := proxyMap[*acc.ProxyID]; ok {
-				out.Proxy = proxy
+				out.Proxy = proxy.ForAccount(out)
 			}
 		}
 		out.ProxyFallbackOriginID = acc.ProxyFallbackOriginID
