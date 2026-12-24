@@ -42,6 +42,22 @@ func resolveConfiguredProxyURL(ctx context.Context, repo ProxyRepository, proxyI
 	return raw, nil
 }
 
+// resolveBoundProxyURL is resolveConfiguredProxyURL for an account's own
+// binding, with the proxy bound to that account.
+func resolveBoundProxyURL(ctx context.Context, repo ProxyRepository, account *Account) (string, error) {
+	loaded := account.Proxy
+	if loaded == nil && account.ProxyID != nil && repo != nil {
+		var err error
+		if loaded, err = repo.GetByID(ctx, *account.ProxyID); err != nil {
+			return "", fmt.Errorf("configured proxy %d lookup failed: %w", *account.ProxyID, err)
+		}
+		if loaded == nil {
+			return "", fmt.Errorf("configured proxy %d was not found", *account.ProxyID)
+		}
+	}
+	return resolveConfiguredProxyURL(ctx, nil, account.ProxyID, loaded.ForAccount(account))
+}
+
 // Last-mile guard for OpenAI transports whose caller already resolved the URL.
 func requireOpenAIProxyBinding(account *Account, proxyURL string) error {
 	if account != nil && account.Platform == PlatformOpenAI && account.ProxyID != nil && strings.TrimSpace(proxyURL) == "" {

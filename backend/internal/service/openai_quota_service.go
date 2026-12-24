@@ -639,7 +639,7 @@ func (s *OpenAIQuotaService) loadQuotaCallSnapshot(ctx context.Context, accountI
 		return nil, infraerrors.New(http.StatusBadRequest, "OPENAI_QUOTA_MISSING_ACCOUNT_ID", "chatgpt_account_id is missing; please re-authorize this account")
 	}
 
-	call.proxyURL, err = resolveConfiguredProxyURL(ctx, s.proxyRepo, account.ProxyID, account.Proxy)
+	call.proxyURL, err = resolveBoundProxyURL(ctx, s.proxyRepo, account)
 	if err != nil {
 		return nil, infraerrors.Newf(http.StatusBadGateway, "OPENAI_QUOTA_PROXY_UNAVAILABLE", "%v", err)
 	}

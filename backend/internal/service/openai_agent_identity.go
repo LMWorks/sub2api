@@ -181,7 +181,7 @@ func registerAgentIdentityTask(ctx context.Context, account *Account) (string, e
 	if err != nil {
 		return "", err
 	}
-	proxyURL, err := resolveConfiguredProxyURL(ctx, nil, account.ProxyID, account.Proxy)
+	proxyURL, err := resolveBoundProxyURL(ctx, nil, account)
 	if err != nil {
 		return "", err
 	}

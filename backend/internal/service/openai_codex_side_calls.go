@@ -137,7 +137,7 @@ func (s *OpenAIGatewayService) scheduleCodexSettingsUser(c *gin.Context, account
 	if threadID == "" {
 		return
 	}
-	proxyURL, err := resolveConfiguredProxyURL(context.Background(), nil, account.ProxyID, account.Proxy)
+	proxyURL, err := resolveBoundProxyURL(context.Background(), nil, account)
 	if err != nil {
 		slog.Debug("codex_side_call_proxy_failed", "account_id", account.ID, "error", err)
 		return

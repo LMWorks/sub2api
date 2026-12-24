@@ -125,6 +125,7 @@ export default {
       host: '主机',
       port: '端口',
       username: '用户名（可选）',
+      usernameAccountHint: '写入 {placeholder} 会换成使用该代理的账号编号，影子账号用母账号的编号；测试代理和首次登录授权时为 0。需同时填写密码。',
       password: '密码（可选）',
       status: '状态',
       enterProxyName: '请输入代理名称',

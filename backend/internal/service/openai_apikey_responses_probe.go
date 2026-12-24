@@ -219,7 +219,7 @@ func (s *AccountTestService) ProbeOpenAIAPIKeyResponsesSupport(ctx context.Conte
 	// 账号级请求头覆写：能力探测与真实转发保持一致的最终头
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
 
-	proxyURL, err := resolveConfiguredProxyURL(ctx, nil, account.ProxyID, account.Proxy)
+	proxyURL, err := resolveBoundProxyURL(ctx, nil, account)
 	if err != nil {
 		logger.LegacyPrintf("service.openai_probe", "probe_proxy_failed: account_id=%d err=%v", accountID, err)
 		return

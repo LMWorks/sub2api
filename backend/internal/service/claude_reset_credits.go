@@ -120,7 +120,7 @@ func (s *ClaudeResetCreditService) account(ctx context.Context, id int64) (*Acco
 		if e != nil || p == nil {
 			return nil, "", "", infraerrors.ServiceUnavailable("CLAUDE_RESET_PROXY_UNAVAILABLE", "account proxy unavailable")
 		}
-		proxy = p.URL()
+		proxy = p.ForAccount(a).URL()
 	}
 	token, err := s.tokens.GetAccessToken(ctx, a)
 	if err != nil || strings.TrimSpace(token) == "" {

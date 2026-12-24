@@ -350,8 +350,8 @@ func (s *CNProviderQuotaService) resolveProxyURL(ctx context.Context, account *A
 	}
 	if s != nil && s.proxyRepo != nil {
 		if proxy, err := s.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && proxy != nil {
-			account.Proxy = proxy
-			return proxy.URL()
+			account.Proxy = proxy.ForAccount(account)
+			return account.Proxy.URL()
 		}
 	}
 	return ""
