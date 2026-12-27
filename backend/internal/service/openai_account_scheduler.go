@@ -3248,8 +3248,13 @@ func openAIFreshUpstreamBillingRate(account *Account, now time.Time) (float64, b
 	return upstreamBillingRateAt(snapshot.Data, now)
 }
 
+// openAIQuotaHeadroomFactor weighs an account by its remaining Codex quota.
+// CPR accounts count too: each is bound to one OpenAI login. Their codex_*
+// keys come, as for OAuth accounts, from the x-codex-* headers CPR passes
+// through on responses, and for idle accounts from CPR's quota view dated by
+// CPR's observation time (cprSchedulerQuotaUpdates); stale stays neutral.
 func openAIQuotaHeadroomFactor(account *Account, now time.Time) float64 {
-	if account == nil || account.IsCPR() || len(account.Extra) == 0 || openAIQuotaHeadroomSnapshotStale(account.Extra, now) {
+	if account == nil || len(account.Extra) == 0 || openAIQuotaHeadroomSnapshotStale(account.Extra, now) {
 		return openAIQuotaHeadroomNeutralFactor
 	}
 	window5h, window7d := openAICanonicalQuotaWindows(account.Extra, now)

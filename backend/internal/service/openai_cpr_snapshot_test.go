@@ -126,6 +126,7 @@ func TestCPRSnapshotRFC3339ExpiryAndLimit(t *testing.T) {
 	require.Equal(t, state.AccessTokenExpiresAt.Unix(), state.RateLimitedUntil.Unix())
 }
 
+// Quota with no observation time neither pauses a CPR account nor weighs it.
 func TestCPRSnapshotCannotBecomeLocalQuotaSchedulingVerdict(t *testing.T) {
 	now := time.Now()
 	account := newCPRTestAccount()
@@ -193,4 +194,117 @@ func TestCPRSnapshotConcurrentFailureKeepsLatestSuccessfulValue(t *testing.T) {
 	require.Equal(t, float64(55), snapshot.FiveHour.Utilization)
 	require.Equal(t, "admin_key_invalid", snapshot.QueryError)
 	require.True(t, snapshot.CheckedAt.After(old))
+}
+
+// cprTestDetailJSONObserved is cprTestDetailJSON with CPR 3.70's quota.refreshedAt.
+func cprTestDetailJSONObserved(windows, refreshedAt string) string {
+	return `{"code":200,"message":"OK","data":{"account":{` +
+		`"id":"` + cprTestCPRAccount + `","email":"a@b.c","provider":"openai",` +
+		`"planType":"pro","status":"normal","errorReason":null,"enabled":true,` +
+		`"quota":{"refreshedAt":"` + refreshedAt + `","refreshedAtDisplay":"6 分钟前",` +
+		`"limitReached":false,"rateLimitedUntil":null,"windows":[` + windows + `]}}}}`
+}
+
+func TestCPRSnapshotFeedsSchedulerDatedByCPRObservation(t *testing.T) {
+	observed := time.Now().Add(-6 * time.Minute).Truncate(time.Second)
+	reset := time.Now().Add(72 * time.Hour).In(time.FixedZone("UTC+8", 8*3600)).Format("2006-01-02 15:04:05")
+	server, _ := startCPRAdminStub(t, http.StatusOK, cprTestDetailJSONObserved(
+		cprTestWindow("primary", 604800, 30, reset), observed.Format(time.RFC3339Nano)))
+	account := newCPRTestAccount()
+	account.Credentials["admin_base_url"] = server.URL
+	repo := &cprSnapshotRepo{account: snapshotOpenAIOutboundAccount(account)}
+	svc := &AccountUsageService{cprQuotaService: NewCPRQuotaService(cprTestConfig()), accountRepo: repo}
+
+	_, err := svc.getCPRUsage(context.Background(), account, false)
+	require.NoError(t, err)
+	require.Equal(t, float64(30), repo.updates["codex_7d_used_percent"])
+	require.Equal(t, observed.Format(time.RFC3339), repo.updates["codex_usage_updated_at"], "dated by CPR's observation, not by our query")
+	require.Contains(t, repo.updates, "codex_7d_reset_at")
+	require.NotContains(t, repo.updates, "codex_5h_used_percent", "a 7d-only view must not invent a 5h window")
+
+	fresh, err := repo.GetByID(context.Background(), account.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 0.7, openAIQuotaHeadroomFactor(fresh, time.Now()), 1e-9)
+	// Quota alone still does not pause a CPR account; CPR refuses when exhausted.
+	paused, _ := shouldAutoPauseOpenAIAccountByQuota(context.Background(), fresh)
+	require.False(t, paused)
+}
+
+func TestCPRSnapshotWithoutObservationTimeKeepsHeaderSnapshot(t *testing.T) {
+	reset := time.Now().Add(72 * time.Hour).In(time.FixedZone("UTC+8", 8*3600)).Format("2006-01-02 15:04:05")
+	server, _ := startCPRAdminStub(t, http.StatusOK, cprTestDetailJSON("normal", "pro", cprTestWindow("primary", 604800, 90, reset)))
+	account := newCPRTestAccount()
+	account.Credentials["admin_base_url"] = server.URL
+	// What the relay recorded from the x-codex-* headers CPR passed through.
+	account.Extra = map[string]any{"codex_7d_used_percent": 10.0, "codex_usage_updated_at": time.Now().Format(time.RFC3339)}
+	repo := &cprSnapshotRepo{account: snapshotOpenAIOutboundAccount(account)}
+	svc := &AccountUsageService{cprQuotaService: NewCPRQuotaService(cprTestConfig()), accountRepo: repo}
+
+	_, err := svc.getCPRUsage(context.Background(), account, false)
+	require.NoError(t, err)
+	require.NotContains(t, repo.updates, "codex_7d_used_percent", "an undated CPR view is not written")
+	require.NotContains(t, repo.updates, "codex_usage_updated_at", "an admin query must not wipe the header snapshot")
+	fresh, err := repo.GetByID(context.Background(), account.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 0.9, openAIQuotaHeadroomFactor(fresh, time.Now()), 1e-9)
+}
+
+func TestCPRSnapshotDoesNotOverwriteNewerHeaderSnapshot(t *testing.T) {
+	observed := time.Now().Add(-6 * time.Minute)
+	server, _ := startCPRAdminStub(t, http.StatusOK, cprTestDetailJSONObserved(
+		cprTestWindow("primary", 604800, 30, ""), observed.Format(time.RFC3339Nano)))
+	account := newCPRTestAccount()
+	account.Credentials["admin_base_url"] = server.URL
+	account.Extra = map[string]any{"codex_7d_used_percent": 60.0, "codex_usage_updated_at": time.Now().Add(-time.Minute).Format(time.RFC3339)}
+	repo := &cprSnapshotRepo{account: snapshotOpenAIOutboundAccount(account)}
+	svc := &AccountUsageService{cprQuotaService: NewCPRQuotaService(cprTestConfig()), accountRepo: repo}
+
+	_, err := svc.getCPRUsage(context.Background(), account, false)
+	require.NoError(t, err)
+	require.NotContains(t, repo.updates, "codex_7d_used_percent")
+	fresh, err := repo.GetByID(context.Background(), account.ID)
+	require.NoError(t, err)
+	require.InDelta(t, 0.4, openAIQuotaHeadroomFactor(fresh, time.Now()), 1e-9)
+}
+
+func TestCPRSnapshotObservationInTheFutureIsClampedToNow(t *testing.T) {
+	now := time.Now()
+	future := now.Add(time.Hour)
+	state := &CPRAccountState{
+		QuotaRefreshedAt: &future, FetchedAt: now,
+		RateLimit: &OpenAIRateLimit{PrimaryWindow: &OpenAIRateLimitWindow{UsedPercent: 5, LimitWindowSeconds: 604800, ResetAfterSeconds: 3600}},
+	}
+	updates := cprSchedulerQuotaUpdates(state, nil, now)
+	require.Equal(t, now.Format(time.RFC3339), updates["codex_usage_updated_at"])
+	require.Nil(t, cprSchedulerQuotaUpdates(&CPRAccountState{RateLimit: state.RateLimit, FetchedAt: now}, nil, now))
+	require.Nil(t, cprSchedulerQuotaUpdates(&CPRAccountState{QuotaRefreshedAt: &now, FetchedAt: now}, nil, now))
+}
+
+type cprPollRepo struct {
+	cprSnapshotRepo
+	listed []Account
+}
+
+func (r *cprPollRepo) ListSchedulableByPlatform(_ context.Context, platform string) ([]Account, error) {
+	if platform != PlatformOpenAI {
+		return nil, nil
+	}
+	return r.listed, nil
+}
+
+func TestCPRQuotaPollRefreshesSchedulableCPRAccountsOncePerTTL(t *testing.T) {
+	observed := time.Now().Add(-time.Minute).Format(time.RFC3339Nano)
+	server, seen := startCPRAdminStub(t, http.StatusOK, cprTestDetailJSONObserved(cprTestWindow("primary", 604800, 40, ""), observed))
+	account := newCPRTestAccount()
+	account.Credentials["admin_base_url"] = server.URL
+	oauth := Account{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true}
+	repo := &cprPollRepo{cprSnapshotRepo: cprSnapshotRepo{account: snapshotOpenAIOutboundAccount(account)}, listed: []Account{oauth, *account}}
+	svc := &AccountUsageService{cprQuotaService: NewCPRQuotaService(cprTestConfig()), accountRepo: repo}
+
+	svc.pollCPRQuotas(context.Background())
+	require.Len(t, *seen, 1, "only the CPR account is queried")
+	require.Equal(t, float64(40), repo.updates["codex_7d_used_percent"])
+
+	svc.pollCPRQuotas(context.Background())
+	require.Len(t, *seen, 1, "a snapshot younger than the TTL is not queried again")
 }

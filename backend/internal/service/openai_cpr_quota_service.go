@@ -79,11 +79,14 @@ type CPRAccountState struct {
 	AccessTokenExpiresAt  *time.Time
 	RefreshTokenExpiresAt *time.Time
 	QuotaUpdatedDisplay   string
-	LimitReached          bool
-	RateLimitedUntil      *time.Time
-	RateLimit             *OpenAIRateLimit
-	Credits               *OpenAICredits
-	Capabilities          CPRAccountCapabilities
+	// QuotaRefreshedAt is when CPR last read this account's quota from OpenAI
+	// (quota.refreshedAt, CPR 3.70+). Nil when CPR does not report it.
+	QuotaRefreshedAt *time.Time
+	LimitReached     bool
+	RateLimitedUntil *time.Time
+	RateLimit        *OpenAIRateLimit
+	Credits          *OpenAICredits
+	Capabilities     CPRAccountCapabilities
 	// LimitIDs 是 CPR 返回的全部额度窗口的 limitId（含空串），只用于诊断日志。
 	LimitIDs []string
 	// OutboundProxyEndpoint 是 CPR 侧的出站代理（已由 CPR 脱敏，不含凭据）。
@@ -146,6 +149,7 @@ type cprAccountView struct {
 }
 
 type cprAccountQuota struct {
+	RefreshedAt        string             `json:"refreshedAt"`
 	RefreshedAtDisplay string             `json:"refreshedAtDisplay"`
 	LimitReached       bool               `json:"limitReached"`
 	RateLimitedUntil   string             `json:"rateLimitedUntil"`
@@ -297,6 +301,7 @@ func buildCPRAccountState(view *cprAccountView, now time.Time) *CPRAccountState 
 		AccessTokenExpiresAt:  parseCPRDisplayTime(view.AccessTokenExpiresAt),
 		RefreshTokenExpiresAt: parseCPRDisplayTime(view.RefreshTokenExpiresAt),
 		QuotaUpdatedDisplay:   strings.TrimSpace(view.Quota.RefreshedAtDisplay),
+		QuotaRefreshedAt:      parseCPRDisplayTime(view.Quota.RefreshedAt),
 		Enabled:               view.Enabled,
 		LimitReached:          view.Quota.LimitReached,
 		OutboundProxyEndpoint: sanitizeCPROutboundProxy(view.ID, view.OutboundProxyEndpoint),

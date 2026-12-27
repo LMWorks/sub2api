@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -120,24 +121,26 @@ func (s *AccountUsageService) lockCPRSnapshot(id int64) func() {
 	return mu.Unlock
 }
 
+// refreshCPRSnapshotLocked reads the account afresh, queries CPR when the
+// snapshot is older than cprAccountSnapshotTTL (or force), and saves the result.
 // The caller holds cprSnapshotLocks for this local account.
-func (s *AccountUsageService) getCPRUsageLocked(ctx context.Context, account *Account, force bool) (*UsageInfo, error) {
+func (s *AccountUsageService) refreshCPRSnapshotLocked(ctx context.Context, account *Account, force bool) (*Account, *CPRAccountSnapshot, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if s.accountRepo != nil && account.ID > 0 {
 		fresh, err := s.accountRepo.GetByID(ctx, account.ID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := scopedAccountAccess(ctx, s.accountRepo, fresh, "accounts.usage.read", false); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if fresh == nil || !fresh.IsCPR() {
-			return nil, ErrCPRNotConfigured
+			return nil, nil, ErrCPRNotConfigured
 		}
 		if cprQuotaBinding(account) != cprQuotaBinding(fresh) {
-			return nil, ErrCPRNotConfigured
+			return nil, nil, ErrCPRNotConfigured
 		}
 		account = fresh
 	}
@@ -170,26 +173,66 @@ func (s *AccountUsageService) getCPRUsageLocked(ctx context.Context, account *Ac
 			if previous != nil && state.Capabilities.ResetCredits {
 				snapshot.ResetCredits = previous.ResetCredits
 			}
-			// Legacy metadata consumers still read plan/proxy keys. Quota windows
-			// belong only in the CPR display projection, not scheduler extras.
+			// Legacy metadata consumers still read plan/proxy keys; the quota
+			// windows are added below, dated by when CPR observed them.
 			metadata := *state
 			metadata.RateLimit = nil
 			for key, value := range buildCPRCodexExtraUpdates(account, &metadata) {
 				updates[key] = value
 			}
-			// This is not an upstream observation timestamp. New CPR UI reads the
-			// explicit source-age text; never mark old quota as freshly observed.
-			updates["codex_usage_updated_at"] = nil
+			// A CPR account here is bound to one OpenAI login, so its windows are
+			// that login's quota. The relay already records the x-codex-* headers
+			// CPR passes through on responses; CPR's view only fills in for
+			// accounts no request has reached lately, and only when it is newer.
+			for key, value := range cprSchedulerQuotaUpdates(state, account.Extra, now) {
+				updates[key] = value
+			}
 		}
 		updates[CPRAccountSnapshotExtraKey] = snapshot
-		// Persist before adding request-local window statistics; do not run the
-		// OAuth auto-reset hook for a read-only CPR projection.
+		// Do not run the OAuth auto-reset hook for a read-only CPR projection.
 		if s.accountRepo != nil {
 			if err := s.writeCPRQuotaExtra(ctx, account, updates); err != nil && snapshot.QueryError == "" {
 				snapshot.QueryError = "snapshot_save_failed"
 			}
 		}
 	}
+	return account, snapshot, nil
+}
+
+// cprSchedulerQuotaUpdates turns CPR's quota windows into the codex_* keys the
+// OpenAI scheduler reads (openAIQuotaHeadroomFactor), dated by CPR's own
+// observation time (quota.refreshedAt), never by when we asked. Nil when CPR
+// gives no windows or no observation time (CPR before 3.70), or when the
+// account already holds a snapshot at least as new (from response headers).
+func cprSchedulerQuotaUpdates(state *CPRAccountState, extra map[string]any, now time.Time) map[string]any {
+	if state == nil || state.RateLimit == nil || state.QuotaRefreshedAt == nil {
+		return nil
+	}
+	observed := *state.QuotaRefreshedAt
+	if observed.After(now) {
+		observed = now
+	}
+	if raw, ok := extra["codex_usage_updated_at"]; ok && raw != nil {
+		if current, err := parseTime(fmt.Sprint(raw)); err == nil && !observed.After(current) {
+			return nil
+		}
+	}
+	// Reset times were computed against FetchedAt, so build them from that.
+	updates := buildCodexWindowExtraUpdates(state.RateLimit, state.FetchedAt)
+	if len(updates) == 0 {
+		return nil
+	}
+	updates["codex_usage_updated_at"] = observed.Format(time.RFC3339)
+	return updates
+}
+
+// The caller holds cprSnapshotLocks for this local account.
+func (s *AccountUsageService) getCPRUsageLocked(ctx context.Context, account *Account, force bool) (*UsageInfo, error) {
+	account, snapshot, err := s.refreshCPRSnapshotLocked(ctx, account, force)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
 	usage := &UsageInfo{
 		CPR: snapshot, UpdatedAt: snapshot.QueryAttemptedAt,
 		FiveHour: snapshot.FiveHour, SevenDay: snapshot.SevenDay,
