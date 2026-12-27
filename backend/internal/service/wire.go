@@ -258,6 +258,9 @@ func ProvideAccountUsageService(
 	if opsService != nil {
 		service.opsMonitoring = opsService
 	}
+	// Keeps CPR accounts' quota current for the scheduler; runs for the life
+	// of the process, like the other background services started here.
+	_ = service.StartCPRQuotaPoller()
 	return service
 }
 
