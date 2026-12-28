@@ -556,6 +556,7 @@ type OpenAIGatewayService struct {
 	firstOutputTimeouts                 openAIFirstOutputTimeouts
 	responseHeaderFilter                *responseheaders.CompiledHeaderFilter
 	codexSnapshotThrottle               *accountWriteThrottle
+	streamMarkers                       openAIStreamMarkers // openai_stream_marker.go
 	modelAvailabilityDiagCache          modelAvailabilityDiagnosisCache
 	openAIModelsCache                   openAIModelsCache
 	openaiCompatSessionResponses        sessionMemoryCache

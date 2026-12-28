@@ -119,12 +119,25 @@ type rawRelayWSHarness struct {
 
 func startRawRelayWS(t *testing.T, reject http.HandlerFunc, header http.Header, first string, hooks func(*rawRelayWSHookLog, *gin.Context) *OpenAIWSIngressHooks, apiKey ...bool) *rawRelayWSHarness {
 	t.Helper()
+	return startRawRelayWSOn(t, nil, reject, header, first, hooks, apiKey...)
+}
+
+func startRawRelayWSWithRepo(t *testing.T, repo AccountRepository, first string) *rawRelayWSHarness {
+	t.Helper()
+	return startRawRelayWSOn(t, repo, nil, nil, first, nil)
+}
+
+func startRawRelayWSOn(t *testing.T, repo AccountRepository, reject http.HandlerFunc, header http.Header, first string, hooks func(*rawRelayWSHookLog, *gin.Context) *OpenAIWSIngressHooks, apiKey ...bool) *rawRelayWSHarness {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	upstream := newRawRelayWSUpstream(t, reject)
 	cfg := cprTestConfig()
 	cfg.Gateway.OpenAIWS.DialTimeoutSeconds = 3
 	cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 3
 	svc := &OpenAIGatewayService{cfg: cfg}
+	if repo != nil {
+		svc.accountRepo = repo
+	}
 	account := newCPRTestAccount()
 	account.Credentials["base_url"] = upstream.server.URL
 	if len(apiKey) > 0 && apiKey[0] {

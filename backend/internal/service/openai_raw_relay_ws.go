@@ -231,6 +231,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketRawRelay(
 
 	// 以下只在上游读协程里用。
 	var turnHeaders http.Header
+	turnMarker := false
 	images := newOpenAIImageOutputCounter()
 	turnResult := func(requestModel string) *OpenAIForwardResult {
 		requestModel, upstreamModel := meta.turnModels(requestModel)
@@ -300,6 +301,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketRawRelay(
 						}
 					}
 				}
+				_, sentModel := meta.turnModels(turn.RequestModel)
+				s.noteOpenAIStreamMarker(account, sentModel, result.UpstreamTerminalEvent, turn.Usage.OutputTokens, turnMarker)
+				turnMarker = false
 				turnHeaders = nil
 				images = newOpenAIImageOutputCounter()
 				s.bindHTTPResponseAccount(ctx, c, account, turn.RequestID)
@@ -317,6 +321,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketRawRelay(
 				if msgType != coderws.MessageText {
 					return nil
 				}
+				turnMarker = turnMarker || openAIPayloadHasStreamMarker(payload)
 				if headers := openAIWSResponseMetadataHeaders(payload); headers != nil {
 					turnHeaders = headers
 					if state := extractOpenAICodexTurnState(headers); state != "" {

@@ -146,6 +146,9 @@ func (s *OpenAIGatewayService) forwardOpenAIRawRelay(ctx context.Context, c *gin
 	}
 
 	s.bindHTTPResponseAccount(ctx, c, account, relay.responseID)
+	if req.URL != nil && strings.HasSuffix(req.URL.Path, "/responses") {
+		s.noteOpenAIStreamMarker(account, sentModel, relay.terminal, relay.usage.OutputTokens, relay.marker)
+	}
 	if snapshot := ParseCodexRateLimitHeaders(resp.Header); snapshot != nil {
 		s.updateCodexUsageSnapshot(ctx, account.ID, snapshot)
 	}
@@ -547,6 +550,8 @@ type openAIRawRelayOutcome struct {
 	imageCount  int
 	imageSizes  []string
 	clientGone  bool
+	marker      bool   // some event carried safety_buffering (openai_stream_marker.go)
+	terminal    string // the last terminal event's type
 }
 
 // relayOpenAIRawStream 逐行原样转发 SSE，旁路解析记账字段。转发字节不经过解析结果。
@@ -664,10 +669,11 @@ func (s *OpenAIGatewayService) observeOpenAIRawSSELine(
 		out.responseID = extractOpenAIResponseIDFromJSONBytes(payload)
 	}
 	images.AddSSEData(payload)
+	out.marker = out.marker || openAIPayloadHasStreamMarker(payload)
 	out.firstFrame.observe(data, effective, startTime)
 	out.firstAnswer.observe(data, effective, startTime)
 	if openAIStreamEventTypeIsTerminal(effective) {
-		out.endedAt = time.Now()
+		out.endedAt, out.terminal = time.Now(), effective
 	}
 	s.parseSSEUsageBytesWithType(payload, effective, &out.usage)
 	if effective == "response.failed" || effective == "error" {
