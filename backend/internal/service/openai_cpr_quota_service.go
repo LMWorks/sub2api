@@ -319,7 +319,7 @@ func buildCPRAccountState(view *cprAccountView, now time.Time) *CPRAccountState 
 			Balance:    view.Quota.Credits.Balance,
 		}
 	}
-	if until := parseCPRDisplayTime(view.Quota.RateLimitedUntil); until != nil {
+	if until := parseCPRDisplayTimeIn(view.Quota.RateLimitedUntil, cprDisplayLocation(view.Quota)); until != nil {
 		state.RateLimitedUntil = until
 	}
 	for _, window := range view.Quota.Windows {
@@ -336,11 +336,12 @@ func buildCPRAccountState(view *cprAccountView, now time.Time) *CPRAccountState 
 func buildCPRRateLimit(quota cprAccountQuota, now time.Time) *OpenAIRateLimit {
 	limit := &OpenAIRateLimit{LimitReached: quota.LimitReached}
 	matched := false
+	loc := cprDisplayLocation(quota)
 	for _, window := range quota.Windows {
 		if !isCPRMainCodexLimitLine(window.LimitID) {
 			continue
 		}
-		converted := convertCPRWindow(window, now)
+		converted := convertCPRWindow(window, loc, now)
 		if converted == nil {
 			continue
 		}
@@ -375,7 +376,7 @@ func isCPRMainCodexLimitLine(limitID string) bool {
 	return trimmed == "" || strings.EqualFold(trimmed, "codex")
 }
 
-func convertCPRWindow(window cprQuotaWindow, now time.Time) *OpenAIRateLimitWindow {
+func convertCPRWindow(window cprQuotaWindow, loc *time.Location, now time.Time) *OpenAIRateLimitWindow {
 	// 百分比是这条记录存在的理由；没有它这个窗口没有展示价值。
 	if window.UsedPercent == nil || window.WindowSeconds == nil || *window.WindowSeconds <= 0 {
 		return nil
@@ -384,7 +385,7 @@ func convertCPRWindow(window cprQuotaWindow, now time.Time) *OpenAIRateLimitWind
 		UsedPercent:        *window.UsedPercent,
 		LimitWindowSeconds: *window.WindowSeconds,
 	}
-	if resetAt := parseCPRDisplayTime(window.ResetAtDisplay); resetAt != nil {
+	if resetAt := parseCPRDisplayTimeIn(window.ResetAtDisplay, loc); resetAt != nil {
 		converted.ResetAt = resetAt.Unix()
 		remaining := int64(resetAt.Sub(now).Seconds())
 		if remaining < 0 {
@@ -459,6 +460,23 @@ func buildCPRCodexExtraUpdates(account *Account, state *CPRAccountState) map[str
 // parseCPRDisplayTime 反解 CPR 的 UTC+8 显示时间。解不出返回 nil——
 // 上游格式一旦变化这里会静默退化成"没有重置时间"，而不是给出错误的时间。
 func parseCPRDisplayTime(value string) *time.Time {
+	return parseCPRDisplayTimeIn(value, time.FixedZone("UTC+8", cprDisplayTimeOffset))
+}
+
+// cprDisplayLocation is the zone CPR writes its display times in. CPR 3.70+
+// has a timezone setting; its display times carry no offset, but
+// quota.refreshedAt is RFC 3339 in that same zone. Older versions send no
+// refreshedAt and always display UTC+8.
+func cprDisplayLocation(quota cprAccountQuota) *time.Location {
+	if at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(quota.RefreshedAt)); err == nil {
+		_, offset := at.Zone()
+		return time.FixedZone("CPR", offset)
+	}
+	return time.FixedZone("UTC+8", cprDisplayTimeOffset)
+}
+
+// parseCPRDisplayTimeIn is parseCPRDisplayTime for display times in loc.
+func parseCPRDisplayTimeIn(value string, loc *time.Location) *time.Time {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" || trimmed == "—" {
 		return nil
@@ -466,7 +484,6 @@ func parseCPRDisplayTime(value string) *time.Time {
 	if parsed, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
 		return &parsed
 	}
-	loc := time.FixedZone("UTC+8", cprDisplayTimeOffset)
 	parsed, err := time.ParseInLocation(cprDisplayTimeLayout, trimmed, loc)
 	if err != nil {
 		return nil

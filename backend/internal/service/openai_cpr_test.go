@@ -379,16 +379,45 @@ func TestCPRPastResetClampsToZero(t *testing.T) {
 		UsedPercent:    ptrFloat64(10),
 		ResetAtDisplay: now.Add(-time.Hour).In(loc).Format("2006-01-02 15:04:05"),
 	}
-	converted := convertCPRWindow(window, now)
+	converted := convertCPRWindow(window, loc, now)
 	require.NotNil(t, converted)
 	require.Equal(t, int64(0), converted.ResetAfterSeconds)
+}
+
+// CPR 3.70+ displays times in its configured zone: the same reset must come out
+// whatever that zone is, and an older CPR is still read as UTC+8.
+func TestCPRResetTimeFollowsCPRZone(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	reset := now.Add(72 * time.Hour)
+	for _, tc := range []struct {
+		name      string
+		display   *time.Location
+		refreshed string
+	}{
+		{"tokyo", time.FixedZone("", 9*3600), now.In(time.FixedZone("", 9*3600)).Format(time.RFC3339Nano)},
+		{"shanghai", time.FixedZone("", 8*3600), now.In(time.FixedZone("", 8*3600)).Format(time.RFC3339Nano)},
+		{"utc", time.UTC, now.UTC().Format(time.RFC3339Nano)},
+		{"before 3.70", time.FixedZone("", 8*3600), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			display := reset.In(tc.display).Format(cprDisplayTimeLayout)
+			state := buildCPRAccountState(&cprAccountView{Quota: cprAccountQuota{
+				RefreshedAt: tc.refreshed, RateLimitedUntil: display,
+				Windows: []cprQuotaWindow{{LimitID: "codex", Role: "primary", WindowSeconds: ptrInt64(604800),
+					UsedPercent: ptrFloat64(17), ResetAtDisplay: display}},
+			}}, now)
+			require.Equal(t, reset.Unix(), state.RateLimit.PrimaryWindow.ResetAt)
+			require.Equal(t, int64(72*3600), state.RateLimit.PrimaryWindow.ResetAfterSeconds)
+			require.Equal(t, reset.Unix(), state.RateLimitedUntil.Unix())
+		})
+	}
 }
 
 // TestCPRWindowWithoutPercentIsDropped：没有百分比的窗口没有展示价值。
 func TestCPRWindowWithoutPercentIsDropped(t *testing.T) {
 	now := time.Now()
-	require.Nil(t, convertCPRWindow(cprQuotaWindow{Role: "primary", WindowSeconds: ptrInt64(18000)}, now))
-	require.Nil(t, convertCPRWindow(cprQuotaWindow{Role: "primary", UsedPercent: ptrFloat64(10)}, now))
+	require.Nil(t, convertCPRWindow(cprQuotaWindow{Role: "primary", WindowSeconds: ptrInt64(18000)}, time.UTC, now))
+	require.Nil(t, convertCPRWindow(cprQuotaWindow{Role: "primary", UsedPercent: ptrFloat64(10)}, time.UTC, now))
 
 	// 一个窗口都对不上时不造空壳。
 	require.Nil(t, buildCPRRateLimit(cprAccountQuota{Windows: []cprQuotaWindow{

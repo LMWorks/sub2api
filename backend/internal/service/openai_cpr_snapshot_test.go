@@ -206,7 +206,7 @@ func cprTestDetailJSONObserved(windows, refreshedAt string) string {
 }
 
 func TestCPRSnapshotFeedsSchedulerDatedByCPRObservation(t *testing.T) {
-	observed := time.Now().Add(-6 * time.Minute).Truncate(time.Second)
+	observed := time.Now().Add(-6 * time.Minute).Truncate(time.Second).In(time.FixedZone("UTC+8", 8*3600))
 	reset := time.Now().Add(72 * time.Hour).In(time.FixedZone("UTC+8", 8*3600)).Format("2006-01-02 15:04:05")
 	server, _ := startCPRAdminStub(t, http.StatusOK, cprTestDetailJSONObserved(
 		cprTestWindow("primary", 604800, 30, reset), observed.Format(time.RFC3339Nano)))
