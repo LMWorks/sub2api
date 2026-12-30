@@ -431,8 +431,11 @@ func (s *OpenAIGatewayService) patchOpenAIRawRelayWSFrame(
 			}
 		}
 		meta.captureRequestedReasoningEffort(frame, requestModel)
-		meta.updateFromResponseCreate(frame, requestModel, requestModel)
-		SetOpsUpstreamModel(c, requestModel)
+		// The account's own mapping is: it is set per account by the operator.
+		sentModel := cprSentModel(account, requestModel)
+		frame = withCPRSentModel(account, frame)
+		meta.updateFromResponseCreate(frame, sentModel, requestModel)
+		SetOpsUpstreamModel(c, sentModel)
 		sent := gjson.GetBytes(frame, "client_metadata."+openAICodexTurnStateHeader).String()
 		if sent == "" && turn == 1 {
 			sent = c.GetHeader(openAICodexTurnStateHeader)

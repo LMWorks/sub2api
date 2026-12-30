@@ -7,6 +7,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 const cprOriginalBodyKey = "sub2api.cpr_original_body"
@@ -58,4 +59,27 @@ func cprRelayTargetURL(base string, c *gin.Context) (string, error) {
 	}
 	target.RawQuery = inbound.RawQuery
 	return target.String(), nil
+}
+
+// cprSentModel is the model a CPR account is asked for when the client asks for
+// model: the target of the account's own model_mapping, or model itself.
+func cprSentModel(account *Account, model string) string {
+	if mapped := strings.TrimSpace(account.GetMappedModel(model)); mapped != "" {
+		return mapped
+	}
+	return model
+}
+
+// withCPRSentModel puts cprSentModel into a request or response.create frame.
+// Only the model changes, and only when the mapping names another one; without
+// that, or without a model in the body, body is returned as it came.
+func withCPRSentModel(account *Account, body []byte) []byte {
+	model := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+	if model == "" {
+		return body
+	}
+	if mapped := cprSentModel(account, model); mapped != model && gjson.ValidBytes(body) {
+		return ReplaceModelInBody(body, mapped)
+	}
+	return body
 }

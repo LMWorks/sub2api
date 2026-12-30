@@ -92,6 +92,9 @@ func (s *OpenAIGatewayService) forwardOpenAIRawRelay(ctx context.Context, c *gin
 		reqModel = strings.TrimSpace(gjson.GetBytes(plainBody, "model").String())
 	}
 	sentModel := strings.TrimSpace(gjson.GetBytes(plainBody, "model").String())
+	if account.IsCPR() {
+		sentModel = cprSentModel(account, sentModel)
+	}
 	SetOpsUpstreamModel(c, sentModel)
 
 	req, err := s.buildOpenAIRawRelayRequest(ctx, c, account, outBody, encoding)
@@ -155,7 +158,8 @@ func (s *OpenAIGatewayService) forwardOpenAIRawRelay(ctx context.Context, c *gin
 	return result, nil
 }
 
-// openAIRawRelayOutboundBody 对 CPR 总是保原文；以下分组策略仅适用于 apikey 中继。
+// openAIRawRelayOutboundBody 对 CPR 保原文，唯一例外是账号映射指向别的模型时只换 model
+// （此时 plain 仍是客户端原文，见 cprSentModel）；以下分组策略仅适用于 apikey 中继。
 // apikey 分组策略没改动任何字段就发线上原文（含压缩），
 // 改了才发改过的明文。策略只动它们管的字段：推理强度（分组）、model（渠道映射）、
 // service_tier（Fast 策略，按账号作用域）。plain 始终是明文，供记账解析用。
@@ -182,6 +186,9 @@ func (s *OpenAIGatewayService) openAIRawRelayOutboundBody(ctx context.Context, c
 		}
 		if jsonHasDuplicateObjectKeys(decoded) {
 			return nil, nil, "", errOpenAIRawRelayDuplicateKeys
+		}
+		if mapped := withCPRSentModel(account, decoded); !bytes.Equal(mapped, decoded) {
+			return mapped, decoded, "", nil
 		}
 		if wire, wireEncoding, ok := preread.Wire(); ok {
 			return wire, decoded, wireEncoding, nil
